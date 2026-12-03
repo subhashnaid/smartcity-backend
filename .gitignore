@@ -1,0 +1,66 @@
+# --- Environment Variables & Confidential Files ---
+# NEVER commit your secrets, database URLs, certificates, or API keys!
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+*.cert
+*.crt
+*.p12
+*.pfx
+*.jks
+*.secret
+secrets/
+*credentials*.json
+*serviceAccount*.json
+.secrets*
+scratch/
+
+# --- Databases, Backups & Logs ---
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+logs/
+*.log
+
+# --- Python / Caches / Builds ---
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# --- Virtual Environments ---
+venv/
+env/
+.venv/
+.env/
+
+# --- IDE / OS Files ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- Local One-Off Seed Scripts ---
+seed_water_tank_test_data.py
+backfill_water_tank_daily_kpis.py
+seed_dustbin_test_data.py
+backfill_dustbin_daily_kpis.py
+seed_drainage_test_data.py
+backfill_drainage_daily_kpis.py
+seed_parking_test_data.py
+backfill_parking_daily_kpis.py
+configure_influx_retention.py
