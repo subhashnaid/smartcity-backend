@@ -8,10 +8,9 @@ from datetime import datetime, timezone
 
 from db.session import get_db
 from models.users import User
-from models.logs import Log
 from schemas.users import (
     SignUpRequest, LoginRequest, TokenResponse, RefreshTokenRequest,
-    UserRead, UserUpdate, Message, ForgotPasswordRequest, ResetPasswordRequest
+    UserRead, UserUpdate, Message, PasswordResetActionRequest,
 )
 from auth.security import get_current_user
 from utils.supabase_client import get_supabase, get_supabase_admin, create_fresh_supabase
@@ -159,107 +158,52 @@ async def get_me(current_user: User = Depends(get_current_user)):
     return current_user
 
 
-# ── POST /users/forgot-password ────────────────────────────────────────────────
-@router.post("/forgot-password", response_model=Message)
-async def forgot_password(body: ForgotPasswordRequest):
-    supabase = await get_supabase()
-    await supabase.auth.reset_password_email(
-        body.email,
-        options={"redirect_to": f"{settings.FRONTEND_URL}/reset-password"},
-    )
-    return {"message": "If an account exists, a reset link has been sent."}
-
-# ── POST /users/reset-password ─────────────────────────────────────────────────
-@router.post("/reset-password", response_model=Message)
-async def reset_password(
-    body: ResetPasswordRequest,
+# ── POST /users/password-reset (Forgot & Reset combined) ─────────────────────────
+@router.post("/password-reset", response_model=Message)
+async def password_reset(
+    body: PasswordResetActionRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """
-    Called after user clicks the email link.
-    Frontend extracts access_token from URL hash and sends it here
-    with the new password. We set the session then update the password.
-    """
+    if body.action == "forgot":
+        if not body.email:
+            raise HTTPException(status_code=422, detail="Email is required.")
+        supabase = await get_supabase()
+        await supabase.auth.reset_password_email(
+            body.email,
+            options={"redirect_to": f"{settings.FRONTEND_URL}/reset-password"},
+        )
+        return {"message": "If an account exists, a reset link has been sent."}
+
+    if not body.token or not body.new_password:
+        raise HTTPException(status_code=422, detail="Token and new_password are required.")
     try:
-        # Use an isolated client so concurrent password resets do not share session state
         reset_client = await create_fresh_supabase()
         session_response = await reset_client.auth.set_session(
             access_token=body.token,
-            refresh_token=body.token,  # Supabase accepts token here for recovery flow
+            refresh_token=body.token,
         )
-
         if not session_response.user:
             raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
 
-        # Now update the password within that session
         await reset_client.auth.update_user({"password": body.new_password})
 
-        # Mark user as verified in local DB if not already
         user_id = session_response.user.id
         db_user = await db.get(User, user_id)
         if db_user and not db_user.is_verified:
             db_user.is_verified = True
             db.add(db_user)
             await db.commit()
-
     except HTTPException:
         raise
     except AuthApiError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=500, detail="Password reset failed.")
 
     return {"message": "Password reset successfully. You can now log in."}
 
-# ── POST /users/create (Admin creates operator) ────────────────────────────────
-@router.post("/create", response_model=UserRead, status_code=status.HTTP_201_CREATED)
-async def create_user_by_admin(
-    body: SignUpRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: User = Depends(get_current_user),
-):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required.")
 
-    result = await db.execute(select(User).where(User.email == body.email))
-    if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="User already exists.")
-
-    # Create in Supabase with email pre-confirmed
-    supabase_admin = await get_supabase_admin()
-    response = await supabase_admin.auth.admin.create_user({
-        "email":         body.email,
-        "password":      body.password,
-        "email_confirm": True,
-        "user_metadata": {"fullname": body.fullname, "role": "operator"},
-    })
-
-    if hasattr(response, "error") and response.error:
-        raise HTTPException(status_code=400, detail=response.error.message)
-
-    new_user = User(
-        id          = response.user.id,
-        fullname    = body.fullname,
-        email       = body.email,
-        role        = "operator",
-        is_verified = True,
-    )
-    db.add(new_user)
-    await db.commit()
-    await db.refresh(new_user)
-
-    log_entry = Log(
-        user_email  = current_user.email,
-        action      = "CREATE_USER",
-        description = f"Admin {current_user.email} created user {new_user.email}.",
-    )
-    db.add(log_entry)
-    await db.commit()
-
-    return new_user
-
-
-# ── PATCH /users/{user_id} ─────────────────────────────────────────────────────
+# ── PATCH /users/me ────────────────────────────────────────────────────────────
 @router.patch("/me", response_model=UserRead)
 async def update_me(
     user_in: UserUpdate,
@@ -268,8 +212,6 @@ async def update_me(
 ):
     """Any logged-in user can update their own fullname."""
     update_data = user_in.model_dump(exclude_unset=True)
-
-    # Only allow fullname to be self-updated (not role, not is_verified)
     allowed_fields = {"fullname"}
     update_data = {k: v for k, v in update_data.items() if k in allowed_fields}
 
@@ -280,39 +222,4 @@ async def update_me(
     db.add(current_user)
     await db.commit()
     await db.refresh(current_user)
-
     return current_user
-
-
-# ── DELETE /users/{user_id} ────────────────────────────────────────────────────
-@router.delete("/{user_id}", response_model=Message)
-async def delete_user(
-    user_id: str,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: User = Depends(get_current_user),
-):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required.")
-
-    db_user = await db.get(User, user_id)
-    if not db_user:
-        raise HTTPException(status_code=404, detail="User not found.")
-
-    deleted_email = db_user.email
-
-    # Remove from Supabase Auth too
-    supabase_admin = await get_supabase_admin()
-    await supabase_admin.auth.admin.delete_user(user_id)
-
-    await db.delete(db_user)
-    await db.commit()
-
-    log_entry = Log(
-        user_email  = current_user.email,
-        action      = "DELETE_USER",
-        description = f"Admin {current_user.email} deleted user {deleted_email}.",
-    )
-    db.add(log_entry)
-    await db.commit()
-
-    return {"message": "User deleted successfully."}

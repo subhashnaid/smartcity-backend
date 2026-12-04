@@ -19,12 +19,10 @@ from schemas.water_tanks import (
     ComplaintSchema,
     ComplaintsPageResponse,
     EvaluateResponse,
-    HotspotSchema,
     RiskAlertSchema,
     RiskAlertsPageResponse,
-    TrendBucketSchema,
     WardCorrelationResponse,
-    Wg03KpisResponse,
+    Wg03OverviewResponse,
 )
 from services.wg03_service import (
     evaluate_wg03,
@@ -36,14 +34,44 @@ from services.wg03_service import (
 router = APIRouter(tags=["WG-03 Complaints & Warning Signs"])
 
 
-@router.get("/categories", response_model=list[ComplaintCategorySchema])
-def list_complaint_categories(
+@router.get("/overview", response_model=Wg03OverviewResponse)
+def get_wg03_overview(
     response: Response,
+    granularity: Literal["day", "week", "month"] = Query(default="day"),
+    ward_no: int | None = Query(default=None, ge=1),
+    category: str | None = Query(default=None),
+    from_date: date | None = Query(default=None, alias="from"),
+    to_date: date | None = Query(default=None, alias="to"),
+    as_of: datetime | None = Query(default=None),
     _user: AuthenticatedUser = Depends(require_role("viewer")),
     repo: WG03Repository = Depends(get_wg03_repository),
-) -> list[ComplaintCategorySchema]:
-    response.headers["Cache-Control"] = "max-age=60"
-    return repo.list_categories()
+    settings: Settings = Depends(get_settings),
+) -> Wg03OverviewResponse:
+    """Unified WG-03 overview combining categories, KPIs, hotspots, and trends in 1 call."""
+    if from_date and to_date and from_date > to_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_range", "message": "'from' must be <= 'to'"},
+        )
+    response.headers["Cache-Control"] = "max-age=30"
+    now_utc = datetime.now(UTC)
+    return Wg03OverviewResponse(
+        categories=repo.list_categories(),
+        kpis=repo.get_kpis(settings.wg01_asof_mode, now_utc, target_as_of=as_of),
+        hotspots=repo.compute_hotspots(
+            asof_mode=settings.wg01_asof_mode,
+            now_utc=now_utc,
+            ward_no=ward_no,
+            target_as_of=as_of,
+        ),
+        trends=repo.get_trends(
+            granularity=granularity,
+            ward_no=ward_no,
+            category_code=category,
+            from_date=from_date,
+            to_date=to_date,
+        ),
+    )
 
 
 @router.post(
@@ -184,62 +212,6 @@ def list_complaint_actions(
     return repo.list_complaint_actions(complaint_id)
 
 
-@router.get("/kpis", response_model=Wg03KpisResponse)
-def get_wg03_kpis(
-    response: Response,
-    as_of: datetime | None = Query(default=None),
-    _user: AuthenticatedUser = Depends(require_role("viewer")),
-    repo: WG03Repository = Depends(get_wg03_repository),
-    settings: Settings = Depends(get_settings),
-) -> Wg03KpisResponse:
-    response.headers["Cache-Control"] = "max-age=30"
-    return repo.get_kpis(settings.wg01_asof_mode, datetime.now(UTC), target_as_of=as_of)
-
-
-@router.get("/trends", response_model=list[TrendBucketSchema])
-def get_complaint_trends(
-    response: Response,
-    granularity: Literal["day", "week", "month"] = Query(default="day"),
-    ward_no: int | None = Query(default=None, ge=1),
-    category: str | None = Query(default=None),
-    from_date: date | None = Query(default=None, alias="from"),
-    to_date: date | None = Query(default=None, alias="to"),
-    _user: AuthenticatedUser = Depends(require_role("viewer")),
-    repo: WG03Repository = Depends(get_wg03_repository),
-) -> list[TrendBucketSchema]:
-    if from_date and to_date and from_date > to_date:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"code": "invalid_range", "message": "'from' must be <= 'to'"},
-        )
-    response.headers["Cache-Control"] = "max-age=30"
-    return repo.get_trends(
-        granularity=granularity,
-        ward_no=ward_no,
-        category_code=category,
-        from_date=from_date,
-        to_date=to_date,
-    )
-
-
-@router.get("/hotspots", response_model=list[HotspotSchema])
-def get_complaint_hotspots(
-    response: Response,
-    ward_no: int | None = Query(default=None, ge=1),
-    as_of: datetime | None = Query(default=None),
-    _user: AuthenticatedUser = Depends(require_role("viewer")),
-    repo: WG03Repository = Depends(get_wg03_repository),
-    settings: Settings = Depends(get_settings),
-) -> list[HotspotSchema]:
-    response.headers["Cache-Control"] = "max-age=30"
-    return repo.compute_hotspots(
-        asof_mode=settings.wg01_asof_mode,
-        now_utc=datetime.now(UTC),
-        ward_no=ward_no,
-        target_as_of=as_of,
-    )
-
-
 @router.get("/correlation/{ward_no}", response_model=WardCorrelationResponse)
 def get_ward_correlation(
     response: Response,
@@ -289,28 +261,19 @@ def list_risk_alerts(
     )
 
 
-@router.post("/alerts/{risk_alert_id}/ack", response_model=RiskAlertSchema)
-def ack_risk_alert(
+@router.post("/alerts/{risk_alert_id}/{action}", response_model=RiskAlertSchema)
+def update_risk_alert_status(
     risk_alert_id: int,
+    action: Literal["ack", "resolve"],
     user: AuthenticatedUser = Depends(require_role("operator")),
     repo: WG03Repository = Depends(get_wg03_repository),
 ) -> RiskAlertSchema:
-    updated = repo.ack_alert(risk_alert_id, user.subject, datetime.now(UTC))
-    if updated is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "not_found", "message": f"Risk alert {risk_alert_id} not found"},
-        )
-    return updated
-
-
-@router.post("/alerts/{risk_alert_id}/resolve", response_model=RiskAlertSchema)
-def resolve_risk_alert(
-    risk_alert_id: int,
-    user: AuthenticatedUser = Depends(require_role("operator")),
-    repo: WG03Repository = Depends(get_wg03_repository),
-) -> RiskAlertSchema:
-    updated = repo.resolve_alert(risk_alert_id, user.subject, datetime.now(UTC))
+    now_utc = datetime.now(UTC)
+    updated = (
+        repo.ack_alert(risk_alert_id, user.subject, now_utc)
+        if action == "ack"
+        else repo.resolve_alert(risk_alert_id, user.subject, now_utc)
+    )
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -8,10 +8,7 @@ from lifespan import lifespan
 
 # Import routers from different modules
 from routes.users import router as users_router
-from routes.water_tanks import router as  water_tanks_router
-from routes.dustbins import router as dustbins_router
-from routes.drainages import router as drainages_router
-from routes.sewerages import router as sewerages_router
+from routes.devices import router as devices_router
 from routes.parking import router as parking_router
 from routes.alerts import router as alerts_router
 from routes.dashboard import router as dashboard_router
@@ -22,10 +19,6 @@ from routes.wards import router as wards_router
 # Water Governance (WG-01 & WG-03) routers
 from routes.water_tanks import wg01_router
 from routes.wg03 import router as wg03_router
-
-# Public users router
-from routes.public_users import router as public_users_router
-from routes.public_parking import router as public_parking
 
 # Initialize the FastAPI application using settings
 app = FastAPI(
@@ -43,21 +36,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(dashboard_router, prefix="/dashboard", tags=["Dashboard"])
+app.include_router(dashboard_router, prefix="/ws", tags=["Dashboard WebSockets"])
 app.include_router(users_router, prefix="/users", tags=["Users"])
-# Include the public users router for handling public user-related endpoints
-app.include_router(public_users_router, prefix="/public/users", tags=["Public Users"])
-app.include_router(public_parking, prefix="/public/parking", tags=["Public Parking"])
-
+app.include_router(devices_router)
 app.include_router(alerts_router, prefix="/alerts", tags=["Alerts"])
-app.include_router(water_tanks_router, prefix="/water-tanks", tags=["Water Tanks"])
-app.include_router(dustbins_router, prefix="/dustbins", tags=["Dustbins"])
-app.include_router(drainages_router, prefix="/drainages", tags=["Drainages"])
-app.include_router(sewerages_router, prefix="/sewerages", tags=["Sewerage Monitoring"])
-app.include_router(parking_router, prefix="/parking", tags=["Parking Slots"])
+app.include_router(parking_router, prefix="/parking", tags=["Parking Booking"])
 app.include_router(wards_router, prefix="/wards", tags=["MTMC Wards"])
-app.include_router(gateways_router, prefix="/loriot/gateways", tags=["Gateways"])
-app.include_router(route_optimizer, prefix="/map", tags=["OpmizedPath"])
+app.include_router(gateways_router, prefix="/mqtt", tags=["MQTT Network"])
+app.include_router(route_optimizer, prefix="/map", tags=["Optimized Path"])
 
 app.include_router(wg01_router, prefix="/wg01")
 app.include_router(wg03_router, prefix="/wg03")

@@ -553,3 +553,16 @@ class EvaluateResponse(BaseModel):
     alerts_auto_resolved: int
     mirrored_to_wg01: int
 
+
+class Wg01OverviewResponse(BaseModel):
+    kpis: KpisResponse | None = None
+    tanks: list[TankSummarySchema] = Field(default_factory=list)
+    wards: list[WardSummarySchema] = Field(default_factory=list)
+
+
+class Wg03OverviewResponse(BaseModel):
+    categories: list[ComplaintCategorySchema] = Field(default_factory=list)
+    kpis: Wg03KpisResponse
+    hotspots: list[HotspotSchema] = Field(default_factory=list)
+    trends: list[TrendBucketSchema] = Field(default_factory=list)
+

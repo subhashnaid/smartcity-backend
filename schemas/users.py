@@ -1,5 +1,5 @@
 # schemas/users.py
-from typing import Optional
+from typing import Literal, Optional
 from sqlmodel import SQLModel
 
 
@@ -59,3 +59,10 @@ class ForgotPasswordRequest(SQLModel):
 class ResetPasswordRequest(SQLModel):
     token: str
     new_password: str
+
+
+class PasswordResetActionRequest(SQLModel):
+    action: Literal["forgot", "reset"]
+    email: Optional[str] = None
+    token: Optional[str] = None
+    new_password: Optional[str] = None
