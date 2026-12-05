@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
@@ -32,6 +33,22 @@ from services.wg03_service import (
 )
 
 router = APIRouter(tags=["WG-03 Complaints & Warning Signs"])
+logger = logging.getLogger(__name__)
+
+
+def _auto_evaluate_wg03(repo: WG03Repository, settings: Settings, now_utc: datetime) -> None:
+    """Recompute WG-03 clusters and risk alerts after complaint writes."""
+    try:
+        evaluate_wg03(
+            repo=repo,
+            asof_mode=settings.wg01_asof_mode,
+            now_utc=now_utc,
+        )
+    except Exception:
+        logger.exception("Auto WG-03 evaluation failed after complaint mutation")
+        db = getattr(repo, "db", None)
+        if db is not None:
+            db.rollback()
 
 
 @router.get("/overview", response_model=Wg03OverviewResponse)
@@ -83,6 +100,7 @@ def create_complaint(
     body: ComplaintCreateRequest,
     user: AuthenticatedUser = Depends(require_role("operator")),
     repo: WG03Repository = Depends(get_wg03_repository),
+    settings: Settings = Depends(get_settings),
 ) -> ComplaintSchema:
     cat_code = body.category_code.strip().upper()
     valid_cats = {c.category_code for c in repo.list_categories()}
@@ -104,7 +122,10 @@ def create_complaint(
             },
         )
     req = body.model_copy(update={"category_code": cat_code})
-    saved, _ = repo.create_complaint(req, resolved_ward, user.subject, datetime.now(UTC))
+    now_utc = datetime.now(UTC)
+    saved, is_created = repo.create_complaint(req, resolved_ward, user.subject, now_utc)
+    if is_created:
+        _auto_evaluate_wg03(repo, settings, now_utc)
     return saved
 
 
@@ -113,6 +134,7 @@ async def create_complaints_batch(
     request: Request,
     user: AuthenticatedUser = Depends(require_role("operator")),
     repo: WG03Repository = Depends(get_wg03_repository),
+    settings: Settings = Depends(get_settings),
 ) -> BatchComplaintsResponse:
     ctype = (request.headers.get("content-type") or "").lower()
     raw_bytes = await request.body()
@@ -152,7 +174,11 @@ async def create_complaints_batch(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"code": "batch_too_large", "message": "Max 1000 complaints per batch"},
         )
-    return ingest_complaint_batch(repo, raw_items, user.subject, datetime.now(UTC))
+    now_utc = datetime.now(UTC)
+    result = ingest_complaint_batch(repo, raw_items, user.subject, now_utc)
+    if result.created_count > 0:
+        _auto_evaluate_wg03(repo, settings, now_utc)
+    return result
 
 
 @router.patch("/complaints/{complaint_id}", response_model=ComplaintSchema)
@@ -161,13 +187,16 @@ def update_complaint(
     body: ComplaintPatchRequest,
     user: AuthenticatedUser = Depends(require_role("operator")),
     repo: WG03Repository = Depends(get_wg03_repository),
+    settings: Settings = Depends(get_settings),
 ) -> ComplaintSchema:
-    updated = repo.patch_complaint(complaint_id, body, user.subject, datetime.now(UTC))
+    now_utc = datetime.now(UTC)
+    updated = repo.patch_complaint(complaint_id, body, user.subject, now_utc)
     if updated is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "not_found", "message": f"Complaint {complaint_id} not found"},
         )
+    _auto_evaluate_wg03(repo, settings, now_utc)
     return updated
 
 
